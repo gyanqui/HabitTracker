@@ -1,0 +1,594 @@
+using System.Globalization;
+using HabitTracker.Data;
+using HabitTracker.Models;
+using HabitTracker.Services;
+using Microsoft.Data.Sqlite;
+
+namespace HabitTracker;
+
+/// <summary>The console menu. It asks for input, calls the repository, and prints the results.</summary>
+public class Menu
+{
+    private readonly HabitRepository _repo;
+
+    public Menu(HabitRepository repo) => _repo = repo;
+
+    private static DateOnly Today => DateOnly.FromDateTime(DateTime.Now);
+
+    // =====================================================================
+    // Main loop
+    // =====================================================================
+
+    public void Run()
+    {
+        bool running = true;
+        while (running)
+        {
+            ShowMenu();
+            try
+            {
+                string choice = Prompt("Choose an option");
+                Console.WriteLine();
+
+                switch (choice)
+                {
+                    case "1": AddCategory(); break;
+                    case "2": AddHabit(); break;
+                    case "3": ListHabits(); break;
+                    case "4": SearchHabits(); break;
+                    case "5": EditHabit(); break;
+                    case "6": ToggleActive(); break;
+                    case "7": DeleteHabit(); break;
+                    case "8": CompleteHabit(); break;
+                    case "9": ShowPending(); break;
+                    case "10": ShowHistory(); break;
+                    case "11": EditCompletionNotes(); break;
+                    case "12": UndoCompletion(); break;
+                    case "13": ReportDateRange(); break;
+                    case "14": ReportStatistics(); break;
+                    case "15": ReportCompletionRate(); break;
+                    case "16": LoadSampleData(); break;
+                    case "0": running = false; break;
+                    default: Console.WriteLine("Invalid option. Please try again."); break;
+                }
+
+                if (running)
+                {
+                    Console.WriteLine();
+                    Prompt("Press Enter to continue");
+                }
+            }
+            catch (EndOfStreamException)
+            {
+                running = false;   // input was closed (Ctrl+D / piped input ended)
+            }
+            catch (SqliteException ex)
+            {
+                Console.WriteLine($"Database error: {ex.Message}");
+            }
+        }
+        Console.WriteLine("Goodbye! Keep those habits going.");
+    }
+
+    private static void ShowMenu()
+    {
+        try { Console.Clear(); } catch (IOException) { /* output is redirected; skip clearing */ }
+        Console.WriteLine("=====================================");
+        Console.WriteLine("          HABIT TRACKER");
+        Console.WriteLine($"          {HabitRepository.ToIso(Today)}");
+        Console.WriteLine("=====================================");
+        Console.WriteLine(" 1. Add category");
+        Console.WriteLine(" 2. Add habit");
+        Console.WriteLine(" 3. List habits");
+        Console.WriteLine(" 4. Search habits");
+        Console.WriteLine(" 5. Edit habit");
+        Console.WriteLine(" 6. Activate / deactivate habit");
+        Console.WriteLine(" 7. Delete habit");
+        Console.WriteLine(" 8. Mark habit complete");
+        Console.WriteLine(" 9. Today's pending habits");
+        Console.WriteLine("10. Habit history and streak");
+        Console.WriteLine("11. Edit completion notes");
+        Console.WriteLine("12. Undo a completion");
+        Console.WriteLine("13. Report: completions in a date range");
+        Console.WriteLine("14. Report: statistics (COUNT / MIN / MAX / AVG)");
+        Console.WriteLine("15. Report: completion rate");
+        Console.WriteLine("16. Load sample data");
+        Console.WriteLine(" 0. Exit");
+        Console.WriteLine("-------------------------------------");
+    }
+
+    // =====================================================================
+    // Input helpers
+    // =====================================================================
+
+    private static string Prompt(string text)
+    {
+        Console.Write($"{text}: ");
+        string? line = Console.ReadLine();
+        if (line is null) throw new EndOfStreamException();
+        return line.Trim();
+    }
+
+    private static string PromptRequired(string text)
+    {
+        while (true)
+        {
+            string value = Prompt(text);
+            if (value.Length > 0) return value;
+            Console.WriteLine("This field cannot be empty.");
+        }
+    }
+
+    private static string PromptFrequency(string? current = null)
+    {
+        while (true)
+        {
+            string hint = current is null ? "d = daily, w = weekly" : $"d = daily, w = weekly, Enter = keep '{current}'";
+            string value = Prompt($"Frequency ({hint})").ToLowerInvariant();
+
+            if (value.Length == 0) return current ?? "daily";
+            if (value is "d" or "daily") return "daily";
+            if (value is "w" or "weekly") return "weekly";
+            Console.WriteLine("Please type d or w.");
+        }
+    }
+
+    /// <summary>Blank input = today. Returns null if the text is not a valid yyyy-MM-dd date.</summary>
+    private static DateOnly? PromptDate(string text)
+    {
+        string value = Prompt($"{text} (yyyy-MM-dd, Enter = today)");
+        if (value.Length == 0) return Today;
+
+        if (DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateOnly date))
+            return date;
+
+        Console.WriteLine("Invalid date. Use the format yyyy-MM-dd, for example 2026-12-05.");
+        return null;
+    }
+
+    private int? PickCategory()
+    {
+        var categories = _repo.GetCategories();
+        if (categories.Count == 0)
+        {
+            Console.WriteLine("(No categories yet - use option 1 to add some.)");
+            return null;
+        }
+
+        Console.WriteLine("Categories:");
+        foreach (var c in categories) Console.WriteLine($"  {c.Id}. {c.Name}");
+
+        string value = Prompt("Category id (Enter = none)");
+        if (value.Length == 0) return null;
+
+        if (int.TryParse(value, out int id) && categories.Any(c => c.Id == id)) return id;
+
+        Console.WriteLine("Unknown category - leaving it empty.");
+        return null;
+    }
+
+    private Habit? PickHabit(bool includeInactive)
+    {
+        var habits = _repo.GetHabits(includeInactive);
+        if (habits.Count == 0)
+        {
+            Console.WriteLine("No habits found. Add one with option 2 (or load sample data with option 16).");
+            return null;
+        }
+
+        PrintHabits(habits);
+        string value = Prompt("Habit id");
+        if (!int.TryParse(value, out int id))
+        {
+            Console.WriteLine("That is not a number.");
+            return null;
+        }
+
+        var habit = habits.FirstOrDefault(h => h.Id == id);
+        if (habit is null) Console.WriteLine("No habit with that id.");
+        return habit;
+    }
+
+    private static string Cut(string? text, int width)
+    {
+        text ??= "";
+        return text.Length <= width ? text.PadRight(width) : text[..(width - 1)] + "~";
+    }
+
+    private static void PrintHabits(List<Habit> habits)
+    {
+        Console.WriteLine($"{"Id",-4}{Cut("Name", 24)}{Cut("Freq", 8)}{Cut("Category", 12)}{Cut("Since", 12)}Active");
+        Console.WriteLine(new string('-', 68));
+        foreach (var h in habits)
+        {
+            Console.WriteLine($"{h.Id,-4}{Cut(h.Name, 24)}{Cut(h.Frequency, 8)}{Cut(h.CategoryName ?? "-", 12)}{Cut(h.CreatedOn, 12)}{(h.IsActive ? "yes" : "no")}");
+        }
+    }
+
+    private static void PrintCompletions(List<Completion> items, bool showHabit)
+    {
+        Console.WriteLine($"{"Id",-5}{Cut("Date", 12)}{(showHabit ? Cut("Habit", 24) : "")}{(showHabit ? Cut("Category", 12) : "")}Notes");
+        Console.WriteLine(new string('-', showHabit ? 68 : 40));
+        foreach (var c in items)
+        {
+            Console.WriteLine($"{c.Id,-5}{Cut(c.CompletedOn, 12)}{(showHabit ? Cut(c.HabitName, 24) : "")}{(showHabit ? Cut(c.CategoryName ?? "-", 12) : "")}{c.Notes}");
+        }
+    }
+
+    // =====================================================================
+    // INSERT
+    // =====================================================================
+
+    private void AddCategory()
+    {
+        string name = PromptRequired("Category name");
+        int id = _repo.AddCategory(name);
+        Console.WriteLine(id < 0 ? $"A category named '{name}' already exists." : $"Category '{name}' added (id {id}).");
+    }
+
+    private void AddHabit()
+    {
+        string name = PromptRequired("Habit name");
+        string description = Prompt("Description (optional)");
+        string frequency = PromptFrequency();
+        int? categoryId = PickCategory();
+
+        int id = _repo.AddHabit(name, description.Length == 0 ? null : description, frequency, categoryId, Today);
+        Console.WriteLine($"Habit '{name}' added (id {id}).");
+    }
+
+    private void CompleteHabit()
+    {
+        var habit = PickHabit(includeInactive: false);
+        if (habit is null) return;
+
+        DateOnly? date = PromptDate("Date completed");
+        if (date is null) return;
+        if (date.Value > Today)
+        {
+            Console.WriteLine("You cannot complete a habit in the future.");
+            return;
+        }
+
+        string notes = Prompt("Notes (optional)");
+        bool added = _repo.AddCompletion(habit.Id, date.Value, notes.Length == 0 ? null : notes);
+
+        if (!added)
+        {
+            Console.WriteLine($"'{habit.Name}' is already marked complete on {HabitRepository.ToIso(date.Value)}.");
+            return;
+        }
+
+        Console.WriteLine($"Nice! '{habit.Name}' completed on {HabitRepository.ToIso(date.Value)}.");
+        var (current, _) = StreakCalculator.Compute(_repo.GetCompletionDates(habit.Id), habit.Frequency, Today);
+        Console.WriteLine($"Current streak: {current} {(habit.Frequency == "weekly" ? "week(s)" : "day(s)")}");
+    }
+
+    private void LoadSampleData()
+    {
+        bool loaded = SampleData.Load(_repo, Today);
+        Console.WriteLine(loaded
+            ? "Sample data loaded: 3 categories, 6 habits and about 45 days of completions."
+            : "Sample data was NOT loaded because the database already contains habits.");
+    }
+
+    // =====================================================================
+    // SELECT
+    // =====================================================================
+
+    private void ListHabits()
+    {
+        string answer = Prompt("Include inactive habits? (y/n)").ToLowerInvariant();
+        var habits = _repo.GetHabits(includeInactive: answer == "y");
+        if (habits.Count == 0)
+        {
+            Console.WriteLine("No habits found.");
+            return;
+        }
+        PrintHabits(habits);
+        Console.WriteLine($"\n{habits.Count} habit(s).");
+    }
+
+    private void SearchHabits()
+    {
+        string text = PromptRequired("Search text (habit or category name)");
+        var habits = _repo.SearchHabits(text);
+        if (habits.Count == 0)
+        {
+            Console.WriteLine("No matches.");
+            return;
+        }
+        PrintHabits(habits);
+    }
+
+    private void ShowPending()
+    {
+        DateOnly today = Today;
+        var pending = _repo.GetPendingToday(today);
+        int activeCount = _repo.GetHabits(includeInactive: false).Count;
+
+        if (activeCount == 0)
+        {
+            Console.WriteLine("No active habits yet.");
+            return;
+        }
+
+        int done = activeCount - pending.Count;
+        double percent = 100.0 * done / activeCount;
+        Console.WriteLine($"Today ({HabitRepository.ToIso(today)}): {done} of {activeCount} done ({percent:F0}%)\n");
+
+        if (pending.Count == 0)
+        {
+            Console.WriteLine("Everything is done. Great job!");
+            return;
+        }
+
+        Console.WriteLine("Still pending:");
+        PrintHabits(pending);
+    }
+
+    private void ShowHistory()
+    {
+        var habit = PickHabit(includeInactive: true);
+        if (habit is null) return;
+
+        var history = _repo.GetHistory(habit.Id);
+        Console.WriteLine($"\nHistory for '{habit.Name}' ({habit.Frequency}, category: {habit.CategoryName ?? "none"})");
+
+        if (history.Count == 0)
+        {
+            Console.WriteLine("No completions yet.");
+            return;
+        }
+
+        PrintCompletions(history, showHabit: false);
+
+        var (current, longest) = StreakCalculator.Compute(_repo.GetCompletionDates(habit.Id), habit.Frequency, Today);
+        string unit = habit.Frequency == "weekly" ? "week(s)" : "day(s)";
+        Console.WriteLine($"\nTotal completions: {history.Count}");
+        Console.WriteLine($"Current streak: {current} {unit}   Longest streak: {longest} {unit}");
+    }
+
+    // =====================================================================
+    // UPDATE
+    // =====================================================================
+
+    private void EditHabit()
+    {
+        var habit = PickHabit(includeInactive: true);
+        if (habit is null) return;
+
+        Console.WriteLine("Press Enter to keep the current value.");
+        string name = Prompt($"Name [{habit.Name}]");
+        string description = Prompt($"Description [{habit.Description}]");
+        string frequency = PromptFrequency(habit.Frequency);
+
+        Console.WriteLine($"Current category: {habit.CategoryName ?? "none"}");
+        string change = Prompt("Change category? (y/n)").ToLowerInvariant();
+        int? categoryId = change == "y" ? PickCategory() : habit.CategoryId;
+
+        bool ok = _repo.UpdateHabit(
+            habit.Id,
+            name.Length == 0 ? habit.Name : name,
+            description.Length == 0 ? habit.Description : description,
+            frequency,
+            categoryId);
+
+        Console.WriteLine(ok ? "Habit updated." : "Nothing was updated.");
+        if (ok)
+        {
+            var updated = _repo.GetHabit(habit.Id);
+            if (updated is not null) PrintHabits(new List<Habit> { updated });
+        }
+    }
+
+    private void ToggleActive()
+    {
+        var habit = PickHabit(includeInactive: true);
+        if (habit is null) return;
+
+        bool newState = !habit.IsActive;
+        _repo.SetHabitActive(habit.Id, newState);
+        Console.WriteLine($"'{habit.Name}' is now {(newState ? "ACTIVE" : "INACTIVE")}.");
+    }
+
+    private void EditCompletionNotes()
+    {
+        var completion = PickCompletion();
+        if (completion is null) return;
+
+        Console.WriteLine($"Current notes: {completion.Notes ?? "(none)"}");
+        string notes = Prompt("New notes (Enter = clear)");
+        _repo.UpdateCompletionNotes(completion.Id, notes.Length == 0 ? null : notes);
+        Console.WriteLine("Notes updated.");
+    }
+
+    // =====================================================================
+    // DELETE
+    // =====================================================================
+
+    private void DeleteHabit()
+    {
+        var habit = PickHabit(includeInactive: true);
+        if (habit is null) return;
+
+        int completions = _repo.GetHistory(habit.Id).Count;
+        Console.WriteLine($"\nThis will delete '{habit.Name}' AND its {completions} completion(s). This cannot be undone.");
+        string confirm = Prompt("Type YES to confirm");
+        if (confirm != "YES")
+        {
+            Console.WriteLine("Cancelled.");
+            return;
+        }
+
+        Console.WriteLine(_repo.DeleteHabit(habit.Id) ? "Habit deleted." : "Nothing was deleted.");
+    }
+
+    private void UndoCompletion()
+    {
+        var completion = PickCompletion();
+        if (completion is null) return;
+
+        string confirm = Prompt($"Remove completion on {completion.CompletedOn}? (y/n)").ToLowerInvariant();
+        if (confirm != "y")
+        {
+            Console.WriteLine("Cancelled.");
+            return;
+        }
+
+        Console.WriteLine(_repo.DeleteCompletion(completion.Id) ? "Completion removed." : "Nothing was removed.");
+    }
+
+    /// <summary>Pick a habit, list its completions, and pick one of them by id.</summary>
+    private Completion? PickCompletion()
+    {
+        var habit = PickHabit(includeInactive: true);
+        if (habit is null) return null;
+
+        var history = _repo.GetHistory(habit.Id);
+        if (history.Count == 0)
+        {
+            Console.WriteLine("That habit has no completions.");
+            return null;
+        }
+
+        Console.WriteLine();
+        PrintCompletions(history, showHabit: false);
+        string value = Prompt("Completion id");
+
+        if (!int.TryParse(value, out int id))
+        {
+            Console.WriteLine("That is not a number.");
+            return null;
+        }
+
+        var completion = history.FirstOrDefault(c => c.Id == id);
+        if (completion is null) Console.WriteLine("That completion does not belong to this habit.");
+        return completion;
+    }
+
+    // =====================================================================
+    // Reports: date range, aggregates
+    // =====================================================================
+
+    private static DateOnly StartOfWeek(DateOnly date) => date.AddDays(-(((int)date.DayOfWeek + 6) % 7));
+
+    /// <summary>Asks for a range: this week, last 30 days, or custom. Returns null on bad input.</summary>
+    private static (DateOnly Start, DateOnly End, string Label)? PromptRange()
+    {
+        Console.WriteLine("1. This week (Monday to today)");
+        Console.WriteLine("2. Last 30 days");
+        Console.WriteLine("3. Custom range");
+
+        DateOnly today = Today;
+        switch (Prompt("Range"))
+        {
+            case "1": return (StartOfWeek(today), today, "this week");
+            case "2": return (today.AddDays(-29), today, "the last 30 days");
+            case "3":
+                DateOnly? start = PromptDate("Start date");
+                if (start is null) return null;
+                DateOnly? end = PromptDate("End date");
+                if (end is null) return null;
+                if (end < start)
+                {
+                    Console.WriteLine("The end date must not be before the start date.");
+                    return null;
+                }
+                return (start.Value, end.Value, "the chosen range");
+            default:
+                Console.WriteLine("Invalid choice.");
+                return null;
+        }
+    }
+
+    private void ReportDateRange()
+    {
+        var range = PromptRange();
+        if (range is null) return;
+        var (start, end, label) = range.Value;
+
+        Console.WriteLine($"\nCompletions for {label}: {HabitRepository.ToIso(start)} to {HabitRepository.ToIso(end)}\n");
+
+        var completions = _repo.GetCompletionsBetween(start, end);
+        if (completions.Count == 0)
+        {
+            Console.WriteLine("No completions in that range.");
+            return;
+        }
+        PrintCompletions(completions, showHabit: true);
+
+        Console.WriteLine("\nTotals per habit (COUNT ... GROUP BY):");
+        foreach (var row in _repo.GetRangeSummary(start, end))
+            Console.WriteLine($"  {Cut(row.Name, 24)}{row.Done}");
+
+        Console.WriteLine($"\n{completions.Count} completion(s) in total.");
+    }
+
+    private void ReportStatistics()
+    {
+        DateOnly today = Today;
+        var stats = _repo.GetHabitStats(today);
+        if (stats.Count == 0)
+        {
+            Console.WriteLine("No habits yet.");
+            return;
+        }
+
+        var frequencies = _repo.GetHabits(includeInactive: true).ToDictionary(h => h.Id, h => h.Frequency);
+
+        Console.WriteLine($"{Cut("Habit", 22)}{Cut("Category", 10)}{Cut("Total", 7)}{Cut("First", 12)}{Cut("Last", 12)}{Cut("Avg/wk", 8)}Streak (now/best)");
+        Console.WriteLine(new string('-', 88));
+        foreach (var s in stats)
+        {
+            string frequency = frequencies.GetValueOrDefault(s.HabitId, "daily");
+            var (current, longest) = StreakCalculator.Compute(_repo.GetCompletionDates(s.HabitId), frequency, today);
+
+            Console.WriteLine(
+                $"{Cut(s.Name, 22)}{Cut(s.Category, 10)}{Cut(s.Total.ToString(), 7)}" +
+                $"{Cut(s.FirstCompleted ?? "-", 12)}{Cut(s.LastCompleted ?? "-", 12)}" +
+                $"{Cut(s.AvgPerWeek.ToString("F1", CultureInfo.InvariantCulture), 8)}{current} / {longest}");
+        }
+
+        Console.WriteLine("\nCompletions per category:");
+        foreach (var c in _repo.GetCategoryTotals())
+            Console.WriteLine($"  {Cut(c.Category, 14)}{c.Habits} habit(s), {c.Completions} completion(s)");
+    }
+
+    private void ReportCompletionRate()
+    {
+        string text = Prompt("Number of days to look back (Enter = 30)");
+        int days = 30;
+        if (text.Length > 0 && (!int.TryParse(text, out days) || days < 1 || days > 3650))
+        {
+            Console.WriteLine("Please enter a whole number between 1 and 3650.");
+            return;
+        }
+
+        DateOnly end = Today;
+        DateOnly start = end.AddDays(-(days - 1));
+        var summary = _repo.GetRangeSummary(start, end);
+        if (summary.Count == 0)
+        {
+            Console.WriteLine("No active habits.");
+            return;
+        }
+
+        Console.WriteLine($"\nCompletion rate, {HabitRepository.ToIso(start)} to {HabitRepository.ToIso(end)} ({days} days)\n");
+        Console.WriteLine($"{Cut("Habit", 24)}{Cut("Done", 7)}{Cut("Expected", 10)}Rate");
+        Console.WriteLine(new string('-', 50));
+
+        double total = 0;
+        foreach (var row in summary)
+        {
+            // Daily habits are expected every day; weekly habits once per (started) week.
+            int expected = row.Frequency == "weekly" ? (int)Math.Ceiling(days / 7.0) : days;
+            double rate = Math.Min(1.0, (double)row.Done / expected);
+            total += rate;
+
+            Console.WriteLine($"{Cut(row.Name, 24)}{Cut(row.Done.ToString(), 7)}{Cut(expected.ToString(), 10)}{rate:P0}");
+        }
+
+        Console.WriteLine($"\nOverall average rate: {total / summary.Count:P0}");
+    }
+}
