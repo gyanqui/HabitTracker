@@ -44,7 +44,7 @@ My purpose for writing this software was to practice designing a relational sche
 
 {Replace the link below with your video: a 4-5 minute demo of the software running, a walkthrough of the code, and how the relational database was created.}
 
-[Software Demo Video](http://youtube.link.goes.here)
+[Software Demo Video](https://youtu.be/LHYaUnpeuao)
 
 # Relational Database
 
