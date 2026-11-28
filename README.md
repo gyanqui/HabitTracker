@@ -1,6 +1,6 @@
 # Overview
 
-As a software engineer I want to be comfortable with the layer that almost every real application depends on: a relational database. Habit Tracker is a console application written in C# that stores all of its data in a SQLite database and talks to it with SQL. It grew out of a previous C# task manager I built, keeping the same menu-driven style but replacing in-memory storage with a real database, so the data survives after the program closes.
+As a software engineer I want to be comfortable with the layer that almost every real application depends on: a relational database. Habit Tracker is a console application written in C# that stores all of its data in a SQLite database and talks to it with SQL. It grew out of a previous repository C# task manager I built, keeping the same menu-driven style but replacing in-memory storage with a real database, so the data survives after the program closes.
 
 The program does more than run SQL commands. It **builds parameterized SQL statements from what the user types, submits them to the database, reads the rows that come back into C# objects, and then uses those results**, for example to calculate streaks and completion rates. User input is never pasted into a SQL string; it always goes through parameters (`@name`, `@id`, `@date`), which protects against SQL injection.
 
