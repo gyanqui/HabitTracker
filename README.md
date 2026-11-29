@@ -42,11 +42,6 @@ Options 1, 2, 4 and 5 open a small submenu with `0  Back`. A good first run is o
 
 My purpose for writing this software was to practice designing a relational schema, writing SQL for every kind of operation (insert, update, delete, select, joins, aggregates and date filtering), and connecting that SQL to a real program.
 
-<<<<<<< HEAD
-{Replace the link below with your video: a 4-5 minute demo of the software running, a walkthrough of the code, and how the relational database was created.}
-
-=======
->>>>>>> a0c9d73 (Updates)
 [Software Demo Video](https://youtu.be/LHYaUnpeuao)
 
 # Relational Database
